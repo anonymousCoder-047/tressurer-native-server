@@ -191,4 +191,23 @@ CREATE INDEX IF NOT EXISTS idx_approvals_ws_status ON audit_approval_requests (w
 CREATE INDEX IF NOT EXISTS idx_approvals_entity    ON audit_approval_requests (entity_type, entity_id);
 CREATE INDEX IF NOT EXISTS idx_audit_ws_created    ON audit_log (workspace_id, created_at DESC);
 
+-- ---------------------------------------------------------------------------
+-- reminders: payment reminders attached to an entry. The scheduler emails the
+-- creator at due_at minus 30 and 15 minutes; the app also schedules matching
+-- local notifications client-side. sent_* flags make dispatch idempotent.
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS reminders (
+  id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  workspace_id    UUID NOT NULL REFERENCES workspaces (id) ON DELETE CASCADE,
+  transaction_id  UUID REFERENCES transactions (id) ON DELETE CASCADE,
+  user_id         UUID NOT NULL REFERENCES users (id),
+  title           TEXT NOT NULL,
+  due_at          TIMESTAMPTZ NOT NULL,
+  sent_30m        BOOLEAN NOT NULL DEFAULT false,
+  sent_15m        BOOLEAN NOT NULL DEFAULT false,
+  created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_reminders_due ON reminders (due_at) WHERE NOT (sent_30m AND sent_15m);
+
 COMMIT;

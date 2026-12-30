@@ -41,7 +41,9 @@ async function main() {
   const day = (offset) => {
     const d = new Date();
     d.setDate(d.getDate() + offset);
-    return d.toISOString().slice(0, 10);
+    const pad = (n) => String(n).padStart(2, '0');
+    // Local calendar date — toISOString() is UTC and can shift by a day.
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
   };
 
   // Open yesterday and today (idempotent via the unique constraint).

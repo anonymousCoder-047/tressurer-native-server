@@ -103,14 +103,22 @@ router.get('/:workspaceId/transactions', requireRole(), async (req, res, next) =
     const { from, to } = req.query;
 
     if (DATE_RE.test(from || '') && DATE_RE.test(to || '')) {
+      // Optional ?limit=N caps the result (used by the log form's "repeat
+      // entry" suggestions); capped at 500 rows, unbounded when omitted.
+      const cap = Math.min(Math.max(parseInt(req.query.limit, 10) || 0, 0), 500);
+      const params = [req.workspace.id, from, to, req.user.id];
+      if (cap) params.push(cap);
       const { rows } = await db.query(
-        `SELECT t.*, u.name AS created_by_name, s.business_date
+        `SELECT t.*, u.name AS created_by_name, s.business_date::text AS business_date,
+                r.due_at AS reminder_due_at, r.id AS reminder_id
          FROM transactions t
          JOIN daily_summaries s ON s.id = t.summary_id
          JOIN users u ON u.id = t.created_by
+         LEFT JOIN reminders r ON r.transaction_id = t.id AND r.user_id = $4
          WHERE t.workspace_id = $1 AND s.business_date BETWEEN $2 AND $3
-         ORDER BY s.business_date DESC, t.created_at DESC`,
-        [req.workspace.id, from, to]
+         ORDER BY s.business_date DESC, t.created_at DESC
+         ${cap ? 'LIMIT $5' : ''}`,
+        params
       );
       return res.json({ transactions: rows });
     }

@@ -9,6 +9,10 @@ const router = express.Router({ mergeParams: true });
 router.use(authRequired);
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+// Local calendar date — toISOString() is UTC and shifts the date by a day
+// for timezones ahead of UTC.
+const localISO = (d) =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
 // GET /api/workspaces/:workspaceId/reports?from=YYYY-MM-DD&to=YYYY-MM-DD
 // Per-day financial breakdown + range totals. Defaults to the current month.
@@ -18,13 +22,13 @@ router.get('/:workspaceId/reports', requireRole(), async (req, res, next) => {
     const now = new Date();
     const from = DATE_RE.test(req.query.from || '')
       ? req.query.from
-      : new Date(now.getFullYear(), now.getMonth(), 1).toISOString().slice(0, 10);
+      : localISO(new Date(now.getFullYear(), now.getMonth(), 1));
     const to = DATE_RE.test(req.query.to || '')
       ? req.query.to
-      : now.toISOString().slice(0, 10);
+      : localISO(now);
 
     const { rows } = await db.query(
-      `SELECT s.business_date, s.opening_balance, s.closing_balance,
+      `SELECT s.business_date::text AS business_date, s.opening_balance, s.closing_balance,
               COALESCE(SUM(t.amount) FILTER (WHERE t.type = 'income'), 0)  AS credit,
               COALESCE(SUM(t.amount) FILTER (WHERE t.type = 'expense'), 0) AS debit
        FROM daily_summaries s
@@ -36,7 +40,7 @@ router.get('/:workspaceId/reports', requireRole(), async (req, res, next) => {
     );
 
     const { rows: txRows } = await db.query(
-      `SELECT t.id, s.business_date, t.type, t.amount, t.category, t.description,
+      `SELECT t.id, s.business_date::text AS business_date, t.type, t.amount, t.category, t.description,
               t.received_from, t.paid_to, u.name AS created_by_name
        FROM transactions t
        JOIN daily_summaries s ON s.id = t.summary_id
@@ -53,6 +57,10 @@ router.get('/:workspaceId/reports', requireRole(), async (req, res, next) => {
       }),
       { credit: 0, debit: 0 }
     );
+    // Each opened day contributes its own opening (days aren't chained to the
+    // previous closing), so the range's opening/closing are the sums.
+    const opening = rows.reduce((n, r) => n + Number(r.opening_balance ?? 0), 0);
+    const closing = rows.reduce((n, r) => n + Number(r.closing_balance ?? 0), 0);
 
     res.json({
       range: { from, to },
@@ -60,9 +68,10 @@ router.get('/:workspaceId/reports', requireRole(), async (req, res, next) => {
       transactions: txRows,
       totals: {
         ...totals,
-        opening_balance: rows[0]?.opening_balance ?? 0,
-        closing_balance: rows[rows.length - 1]?.closing_balance ?? 0,
-        net: totals.credit - totals.debit,
+        opening_balance: opening,
+        closing_balance: closing,
+        // Net = Σopenings + received − paid (equals Σclosings).
+        net: opening + totals.credit - totals.debit,
       },
     });
   } catch (err) {
@@ -83,7 +92,7 @@ router.post('/:workspaceId/reports/email', requireRole('admin'), async (req, res
     }
 
     const { rows } = await db.query(
-      `SELECT s.business_date, s.opening_balance, s.closing_balance,
+      `SELECT s.business_date::text AS business_date, s.opening_balance, s.closing_balance,
               COALESCE(SUM(t.amount) FILTER (WHERE t.type = 'income'), 0)  AS credit,
               COALESCE(SUM(t.amount) FILTER (WHERE t.type = 'expense'), 0) AS debit
        FROM daily_summaries s
@@ -95,7 +104,7 @@ router.post('/:workspaceId/reports/email', requireRole('admin'), async (req, res
     );
 
     const { rows: txRows } = await db.query(
-      `SELECT t.id, s.business_date, t.type, t.amount, t.category, t.description,
+      `SELECT t.id, s.business_date::text AS business_date, t.type, t.amount, t.category, t.description,
               t.received_from, t.paid_to, u.name AS created_by_name
        FROM transactions t
        JOIN daily_summaries s ON s.id = t.summary_id
@@ -118,12 +127,21 @@ router.post('/:workspaceId/reports/email', requireRole('admin'), async (req, res
       const [y, m, dd] = (d.toISOString?.().slice(0, 10) ?? String(d).slice(0, 10)).split('-');
       return `${dd}-${m}-${y}`;
     };
+    const opening = rows.reduce((n, r) => n + Number(r.opening_balance ?? 0), 0);
+    const closing = rows.reduce((n, r) => n + Number(r.closing_balance ?? 0), 0);
+    const credit = rows.reduce((n, r) => n + Number(r.credit ?? 0), 0);
+    const debit = rows.reduce((n, r) => n + Number(r.debit ?? 0), 0);
     const csv = [
       'Date,Opening,Credit,Debit,Closing',
       ...rows.map((r) =>
         [ddmmyyyy(r.business_date), r.opening_balance, r.credit, r.debit, r.closing_balance]
           .map(esc).join(',')
       ),
+      '',
+      ['TOTAL', '', credit, debit, ''].map(esc).join(','),
+      ['OPENING', opening].map(esc).join(','),
+      ['NET', opening + credit - debit].map(esc).join(','),
+      ['CLOSING', closing].map(esc).join(','),
       '',
       'Date,Description,Category,Received,Paid,Recorded by',
       ...txRows.map((r) =>

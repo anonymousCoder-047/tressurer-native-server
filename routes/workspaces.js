@@ -303,13 +303,25 @@ router.get('/:workspaceId/summaries/:date', requireRole(), async (req, res, next
   }
 });
 
-// POST /api/workspaces/:workspaceId/summaries/open  { opening_balance? }
-// Records today's opening balance — only today can ever be opened. Opening
-// defaults to the previous closing; idempotent — a second call returns the
-// existing summary.
+// POST /api/workspaces/:workspaceId/summaries/open  { opening_balance?, date? }
+// Records a day's opening balance. Members can open only today; admins may
+// also open past days (for backfilling). Opening defaults to the previous
+// closing; idempotent — a second call returns the existing summary.
 router.post('/:workspaceId/summaries/open', requireRole(), async (req, res, next) => {
   try {
-    const date = new Date().toISOString().slice(0, 10);
+    const today = new Date().toISOString().slice(0, 10);
+    // Clients in UTC+ zones are already on the next calendar day while the
+    // server's UTC date is still yesterday — allow that one-day skew so a
+    // member's "today" is never rejected as a future day.
+    const tomorrow = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+    const requested = req.body.date;
+    const date = /^\d{4}-\d{2}-\d{2}$/.test(requested || '') ? requested : today;
+    if (date > tomorrow) {
+      return res.status(400).json({ error: 'Future days cannot be opened' });
+    }
+    if (date !== today && date !== tomorrow && req.membership.role !== 'admin') {
+      return res.status(403).json({ error: 'Only admins can open past days' });
+    }
     const explicit = req.body.opening_balance;
     if (explicit != null && (!isFinite(explicit) || explicit < 0)) {
       return res.status(400).json({ error: 'opening_balance must be a non-negative number' });

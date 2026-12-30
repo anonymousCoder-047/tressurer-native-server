@@ -16,7 +16,9 @@ const reportRoutes = require('./routes/reports');
 const fileRoutes = require('./routes/files');
 const trashRoutes = require('./routes/trash');
 const emailRoutes = require('./routes/email');
+const reminderRoutes = require('./routes/reminders');
 const { purgeExpired } = require('./utils/trash');
+const { dispatchDue } = require('./utils/reminders');
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -76,6 +78,7 @@ app.use('/api/workspaces', reportRoutes);
 app.use('/api/workspaces', fileRoutes);
 app.use('/api/workspaces', trashRoutes);
 app.use('/api/workspaces', emailRoutes);
+app.use('/api/workspaces', reminderRoutes);
 
 app.use((req, res) => {
   res.status(404).json({ error: 'Not found' });
@@ -97,3 +100,7 @@ app.listen(PORT, () => {
 // Trash hygiene: purge rows past their 30-day expiry once a day (and on boot).
 purgeExpired().catch(() => {});
 setInterval(() => purgeExpired().catch(() => {}), 24 * 60 * 60 * 1000).unref();
+
+// Payment reminders: email the creator 30 and 15 minutes before due time.
+dispatchDue().catch(() => {});
+setInterval(() => dispatchDue().catch(() => {}), 60 * 1000).unref();
